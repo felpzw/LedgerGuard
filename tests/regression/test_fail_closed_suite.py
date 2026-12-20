@@ -24,6 +24,7 @@ from app.graph.builder import build_ledgerguard_graph
 from app.graph.llm import FakeStructuredLLM
 from app.graph.nodes import GraphDependencies
 from app.graph.runner import LedgerGuardRunner
+from app.graph.serde import build_checkpoint_serde
 from app.rag.ingestion import PolicyIngestor
 from app.rag.retriever import PgVectorPolicyRetriever
 from app.rag.schemas import DeterministicHashEmbeddingProvider, PolicyClauseInput
@@ -136,7 +137,10 @@ async def _build_runner(
     InMemoryIdempotentErpAdapter,
     _RecordingNotifier,
 ]:
-    checkpointer = AsyncPostgresSaver(cast(AsyncConnectionPool, pg_pool))
+    checkpointer = AsyncPostgresSaver(
+        cast(AsyncConnectionPool, pg_pool),
+        serde=build_checkpoint_serde(),
+    )
     await checkpointer.setup()
     repo = PostgresPaymentRepository(pg_pool)
     erp = InMemoryIdempotentErpAdapter()
