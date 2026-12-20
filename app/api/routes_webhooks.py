@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 
 from fastapi import APIRouter, Header, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -62,7 +63,7 @@ async def ingest_charge_webhook(
     except ValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=exc.errors(),
+            detail=json.loads(exc.json()),
         ) from exc
 
     repo: PaymentRepositoryPort | None = getattr(request.app.state, "payment_repo", None)

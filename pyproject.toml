@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "ledgerguard"
 version = "0.1.0"
 description = "LedgerGuard — Fin Agent for autonomous payment triage with fail-closed guardrails"
-readme = "ARCHITECTURE.md"
+readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",

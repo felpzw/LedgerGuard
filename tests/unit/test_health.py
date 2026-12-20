@@ -49,3 +49,12 @@ def test_migration_sql_contains_required_invariants() -> None:
     assert "USING hnsw (embedding vector_cosine_ops)" in sql
     assert "prevent_audit_mutation()" in sql
     assert "BEFORE UPDATE OR DELETE ON audit_events" in sql
+
+
+def test_create_app_auto_bootstraps_pool_outside_test_env() -> None:
+    app = create_app(Settings(app_env="development"))
+    assert app.state.manage_pool is True
+    assert app.state.db_pool is not None
+    assert app.state.readiness_checker is not None
+    assert app.state.payment_repo is not None
+    assert app.state.task_queue is not None

@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from app.adapters.postgres_queue import PostgresTaskQueue
@@ -57,26 +58,38 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.settings = resolved_settings
-    app.state.db_pool = db_pool
-    app.state.manage_pool = db_pool is None and resolved_settings.app_env != "test"
+    manage_pool = db_pool is None and resolved_settings.app_env != "test"
+    resolved_pool = (
+        AsyncConnectionPool(
+            conninfo=resolved_settings.database_url,
+            min_size=resolved_settings.db_pool_min_size,
+            max_size=resolved_settings.db_pool_max_size,
+            open=False,
+            kwargs={"autocommit": True, "row_factory": dict_row},
+        )
+        if manage_pool
+        else db_pool
+    )
+    app.state.db_pool = resolved_pool
+    app.state.manage_pool = manage_pool
     if readiness_checker is not None:
         app.state.readiness_checker = readiness_checker
-    elif db_pool is not None:
-        app.state.readiness_checker = PostgresReadinessChecker(db_pool)
+    elif resolved_pool is not None:
+        app.state.readiness_checker = PostgresReadinessChecker(resolved_pool)
     else:
         app.state.readiness_checker = None
 
     if payment_repo is not None:
         app.state.payment_repo = payment_repo
-    elif db_pool is not None:
-        app.state.payment_repo = PostgresPaymentRepository(db_pool)
+    elif resolved_pool is not None:
+        app.state.payment_repo = PostgresPaymentRepository(resolved_pool)
     else:
         app.state.payment_repo = None
 
     if task_queue is not None:
         app.state.task_queue = task_queue
-    elif db_pool is not None:
-        app.state.task_queue = PostgresTaskQueue(db_pool)
+    elif resolved_pool is not None:
+        app.state.task_queue = PostgresTaskQueue(resolved_pool)
     else:
         app.state.task_queue = None
 
