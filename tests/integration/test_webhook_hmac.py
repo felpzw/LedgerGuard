@@ -126,3 +126,32 @@ async def test_invalid_signature_and_expired_timestamp_return_401(
             },
         )
         assert expired_resp.status_code == 401
+
+
+async def test_non_positive_decimal_amount_returns_json_422(
+    pg_pool: AsyncConnectionPool,
+) -> None:
+    app = create_app(
+        Settings(app_env="test", webhook_hmac_secret=_SECRET),
+        db_pool=pg_pool,
+    )
+    now = str(int(time.time()))
+    for bad_amount in ("0", "-10.00"):
+        bad_body = _payload_bytes(amount=bad_amount)
+        sig = compute_hmac_signature(secret=_SECRET, timestamp=now, raw_body=bad_body)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.post(
+                "/v1/webhooks/charges",
+                content=bad_body,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-LedgerGuard-Signature": sig,
+                    "X-LedgerGuard-Timestamp": now,
+                    "Idempotency-Key": f"bad-amt-{bad_amount}",
+                },
+            )
+        assert resp.status_code == 422
+        detail = resp.json()["detail"]
+        assert isinstance(detail, list)
+        assert any(err["loc"] == ["amount"] for err in detail)
