@@ -1,0 +1,1 @@
+"""LedgerGuard application package."""
