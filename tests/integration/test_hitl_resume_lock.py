@@ -25,6 +25,7 @@ from app.graph.builder import build_ledgerguard_graph
 from app.graph.llm import FakeStructuredLLM
 from app.graph.nodes import GraphDependencies
 from app.graph.runner import LedgerGuardRunner
+from app.graph.serde import build_checkpoint_serde
 from app.rag.ingestion import PolicyIngestor
 from app.rag.retriever import PgVectorPolicyRetriever
 from app.rag.schemas import DeterministicHashEmbeddingProvider, PolicyClauseInput
@@ -42,7 +43,10 @@ class _RecordingNotifier:
 async def test_concurrent_hitl_resumes_execute_erp_exactly_once(
     pg_pool: AsyncConnectionPool,
 ) -> None:
-    checkpointer = AsyncPostgresSaver(cast(AsyncConnectionPool, pg_pool))
+    checkpointer = AsyncPostgresSaver(
+        cast(AsyncConnectionPool, pg_pool),
+        serde=build_checkpoint_serde(),
+    )
     await checkpointer.setup()
 
     repo = PostgresPaymentRepository(pg_pool)

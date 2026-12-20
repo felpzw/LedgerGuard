@@ -17,6 +17,7 @@ from app.adapters.postgres_queue import PostgresTaskQueue
 from app.adapters.postgres_repo import PostgresPaymentRepository
 from app.adapters.slack_adapter import SlackHitlAdapter
 from app.adapters.telegram_adapter import TelegramHitlAdapter
+from app.cli import build_embedder
 from app.config import Settings, get_settings
 from app.domain.models import HumanDecision
 from app.domain.ports import (
@@ -31,8 +32,9 @@ from app.graph.builder import build_ledgerguard_graph
 from app.graph.llm import FakeStructuredLLM, LangChainRiskEvaluator
 from app.graph.nodes import GraphDependencies
 from app.graph.runner import LedgerGuardRunner
+from app.graph.serde import build_checkpoint_serde
+from app.observability import configure_structured_logging
 from app.rag.retriever import PgVectorPolicyRetriever
-from app.rag.schemas import DeterministicHashEmbeddingProvider
 
 logger = logging.getLogger("ledgerguard.worker")
 
@@ -126,7 +128,7 @@ def _build_risk_evaluator(settings: Settings) -> RiskEvaluatorPort:
 
 async def main() -> None:
     settings = get_settings()
-    logging.basicConfig(level=settings.log_level)
+    configure_structured_logging(settings.log_level)
 
     pool = AsyncConnectionPool(
         conninfo=settings.database_url,
@@ -145,13 +147,14 @@ async def main() -> None:
 
     try:
         checkpointer = AsyncPostgresSaver(
-            cast(AsyncConnectionPool[AsyncConnection[dict[str, Any]]], pool)
+            cast(AsyncConnectionPool[AsyncConnection[dict[str, Any]]], pool),
+            serde=build_checkpoint_serde(),
         )
         await checkpointer.setup()
 
         repo = PostgresPaymentRepository(pool)
         queue = PostgresTaskQueue(pool)
-        embedder = DeterministicHashEmbeddingProvider()
+        embedder = build_embedder(settings)
         retriever = PgVectorPolicyRetriever(pool, embedder)
         deps = GraphDependencies(
             repo=repo,
