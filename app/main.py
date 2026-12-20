@@ -1,0 +1,66 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from psycopg_pool import AsyncConnectionPool
+
+from app.api.routes_health import HealthCheckPort
+from app.api.routes_health import router as health_router
+from app.config import Settings, get_settings
+
+
+class PostgresReadinessChecker(HealthCheckPort):
+    def __init__(self, pool: AsyncConnectionPool) -> None:
+        self._pool = pool
+
+    async def check_ready(self) -> tuple[bool, str]:
+        async with self._pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute("SELECT 1, extname FROM pg_extension WHERE extname = 'vector'")
+            row = await cur.fetchone()
+            if row is None:
+                return False, "pgvector extension not installed"
+        return True, "postgres+pgvector ready"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    manage_pool: bool = getattr(app.state, "manage_pool", False)
+    pool: AsyncConnectionPool | None = getattr(app.state, "db_pool", None)
+    if manage_pool and pool is not None:
+        await pool.open()
+    try:
+        yield
+    finally:
+        if manage_pool and pool is not None:
+            await pool.close()
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    db_pool: AsyncConnectionPool | None = None,
+    readiness_checker: HealthCheckPort | None = None,
+) -> FastAPI:
+    resolved_settings = settings or get_settings()
+    app = FastAPI(
+        title=resolved_settings.app_name,
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+    app.state.settings = resolved_settings
+    app.state.db_pool = db_pool
+    app.state.manage_pool = db_pool is None and resolved_settings.app_env != "test"
+    if readiness_checker is not None:
+        app.state.readiness_checker = readiness_checker
+    elif db_pool is not None:
+        app.state.readiness_checker = PostgresReadinessChecker(db_pool)
+    else:
+        app.state.readiness_checker = None
+
+    app.include_router(health_router)
+    return app
+
+
+app = create_app()
