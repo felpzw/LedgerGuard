@@ -103,24 +103,28 @@ async def telegram_callback(
 
     data = str(callback_query.get("data", ""))
     action, token = _parse_action_data(data)
+    callback_query_id = (
+        str(callback_query["id"]) if callback_query.get("id") is not None else None
+    )
     user = callback_query.get("from") or {}
     reviewer_id = str(user.get("id", "unknown"))
     reviewer_name = str(user.get("username") or user.get("first_name") or reviewer_id)
 
-    job_id = await queue.enqueue(
-        job_type="RESUME_HITL",
-        payload={
-            "token": token,
-            "decision": {
-                "action": action,
-                "reviewer_id": reviewer_id,
-                "reviewer_channel": "TELEGRAM",
-                "reviewer_name": reviewer_name,
-                "comment": None,
-                "decided_at": datetime.now(tz=UTC).isoformat(),
-            },
+    job_payload: dict[str, object] = {
+        "token": token,
+        "decision": {
+            "action": action,
+            "reviewer_id": reviewer_id,
+            "reviewer_channel": "TELEGRAM",
+            "reviewer_name": reviewer_name,
+            "comment": None,
+            "decided_at": datetime.now(tz=UTC).isoformat(),
         },
-    )
+    }
+    if callback_query_id:
+        job_payload["callback_query_id"] = callback_query_id
+
+    job_id = await queue.enqueue(job_type="RESUME_HITL", payload=job_payload)
     return BotCallbackAck(job_id=str(job_id))
 
 
@@ -162,22 +166,24 @@ async def slack_callback(
         )
     raw_value = str(actions[0].get("value", ""))
     action, token = _parse_action_data(raw_value)
+    response_url = str(body["response_url"]) if body.get("response_url") is not None else None
     user = body.get("user") or {}
     reviewer_id = str(user.get("id", "unknown"))
     reviewer_name = str(user.get("name") or user.get("username") or reviewer_id)
 
-    job_id = await queue.enqueue(
-        job_type="RESUME_HITL",
-        payload={
-            "token": token,
-            "decision": {
-                "action": action,
-                "reviewer_id": reviewer_id,
-                "reviewer_channel": "SLACK",
-                "reviewer_name": reviewer_name,
-                "comment": None,
-                "decided_at": datetime.now(tz=UTC).isoformat(),
-            },
+    job_payload: dict[str, object] = {
+        "token": token,
+        "decision": {
+            "action": action,
+            "reviewer_id": reviewer_id,
+            "reviewer_channel": "SLACK",
+            "reviewer_name": reviewer_name,
+            "comment": None,
+            "decided_at": datetime.now(tz=UTC).isoformat(),
         },
-    )
+    }
+    if response_url:
+        job_payload["response_url"] = response_url
+
+    job_id = await queue.enqueue(job_type="RESUME_HITL", payload=job_payload)
     return BotCallbackAck(job_id=str(job_id))

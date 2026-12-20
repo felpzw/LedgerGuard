@@ -106,3 +106,19 @@ class SlackHitlAdapter:
         resp.raise_for_status()
         data = resp.json()
         return str(data.get("ts", alert.action_token))
+
+    async def send_callback_feedback(self, *, response_url: str, text: str) -> None:
+        safe_text = sanitize_outbound_text(text)
+        payload = {
+            "response_type": "ephemeral",
+            "replace_original": False,
+            "text": safe_text,
+        }
+        if self._client is not None:
+            resp = await self._client.post(
+                response_url, json=payload, timeout=self._timeout_seconds
+            )
+        else:
+            async with httpx.AsyncClient(timeout=self._timeout_seconds) as client:
+                resp = await client.post(response_url, json=payload)
+        resp.raise_for_status()

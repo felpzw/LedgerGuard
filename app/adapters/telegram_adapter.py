@@ -126,3 +126,18 @@ class TelegramHitlAdapter:
         data = resp.json()
         result = data.get("result", {})
         return str(result.get("message_id", alert.action_token))
+
+    async def answer_callback_query(self, *, callback_query_id: str, text: str) -> None:
+        safe_text = sanitize_outbound_text(text)[:200]
+        payload = {
+            "callback_query_id": callback_query_id,
+            "text": safe_text,
+            "show_alert": False,
+        }
+        url = f"https://api.telegram.org/bot{self._bot_token}/answerCallbackQuery"
+        if self._client is not None:
+            resp = await self._client.post(url, json=payload, timeout=self._timeout_seconds)
+        else:
+            async with httpx.AsyncClient(timeout=self._timeout_seconds) as client:
+                resp = await client.post(url, json=payload)
+        resp.raise_for_status()

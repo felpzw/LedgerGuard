@@ -31,7 +31,7 @@ from app.domain.ports import (
 from app.graph.builder import build_ledgerguard_graph
 from app.graph.llm import FakeStructuredLLM, LangChainRiskEvaluator
 from app.graph.nodes import GraphDependencies
-from app.graph.runner import LedgerGuardRunner
+from app.graph.runner import LedgerGuardRunner, RunResult
 from app.graph.serde import build_checkpoint_serde
 from app.observability import configure_structured_logging
 from app.rag.retriever import PgVectorPolicyRetriever
@@ -49,7 +49,44 @@ class _LogOnlyHitlNotifier:
         return alert.action_token
 
 
-async def process_job(job: AsyncJobRecord, runner: LedgerGuardRunner) -> None:
+def format_hitl_feedback_message(result: RunResult, decision: HumanDecision) -> str:
+    if result.already_processed:
+        return (
+            f"Decisão já registrada anteriormente ({result.final_status.value}). "
+            "Nenhuma ação duplicada foi executada."
+        )
+    return (
+        f"Decisão registrada por {decision.reviewer_name}: "
+        f"{decision.action} → status final {result.final_status.value}."
+    )
+
+
+async def _send_hitl_feedback(
+    notifier: HitlNotifierPort | None,
+    job: AsyncJobRecord,
+    result: RunResult,
+    decision: HumanDecision,
+) -> None:
+    if notifier is None:
+        return
+    message = format_hitl_feedback_message(result, decision)
+    callback_query_id = job.payload.get("callback_query_id")
+    if isinstance(notifier, TelegramHitlAdapter) and isinstance(callback_query_id, str):
+        await notifier.answer_callback_query(
+            callback_query_id=callback_query_id, text=message
+        )
+        return
+    response_url = job.payload.get("response_url")
+    if isinstance(notifier, SlackHitlAdapter) and isinstance(response_url, str):
+        await notifier.send_callback_feedback(response_url=response_url, text=message)
+
+
+async def process_job(
+    job: AsyncJobRecord,
+    runner: LedgerGuardRunner,
+    *,
+    notifier: HitlNotifierPort | None = None,
+) -> None:
     if job.job_type == "PROCESS_CHARGE":
         payment_run_id = UUID(str(job.payload["payment_run_id"]))
         await runner.start_charge_flow(payment_run_id)
@@ -58,7 +95,11 @@ async def process_job(job: AsyncJobRecord, runner: LedgerGuardRunner) -> None:
     if job.job_type == "RESUME_HITL":
         token = str(job.payload["token"])
         decision = HumanDecision.model_validate(job.payload["decision"])
-        await runner.resume_hitl_flow(token=token, decision=decision)
+        result = await runner.resume_hitl_flow(token=token, decision=decision)
+        try:
+            await _send_hitl_feedback(notifier, job, result, decision)
+        except Exception:
+            logger.exception("Failed sending HITL feedback for job id=%s", job.id)
         return
 
     raise ValueError(f"Unsupported job_type: {job.job_type}")
@@ -69,6 +110,7 @@ async def run_worker_loop(
     queue: TaskQueuePort,
     runner: LedgerGuardRunner,
     stop_event: asyncio.Event,
+    notifier: HitlNotifierPort | None = None,
     poll_interval_seconds: float = 0.5,
     batch_size: int = 10,
 ) -> None:
@@ -83,7 +125,7 @@ async def run_worker_loop(
 
         for job in jobs:
             try:
-                await process_job(job, runner)
+                await process_job(job, runner, notifier=notifier)
                 await queue.ack(job.id)
             except Exception as exc:
                 logger.exception("Failed processing job id=%s type=%s", job.id, job.job_type)
@@ -156,11 +198,12 @@ async def main() -> None:
         queue = PostgresTaskQueue(pool)
         embedder = build_embedder(settings)
         retriever = PgVectorPolicyRetriever(pool, embedder)
+        notifier = _build_notifier(settings)
         deps = GraphDependencies(
             repo=repo,
             retriever=retriever,
             risk_evaluator=_build_risk_evaluator(settings),
-            notifier=_build_notifier(settings),
+            notifier=notifier,
             erp=_build_erp(settings),
             auto_approve_limit=settings.auto_approve_limit,
             bank_change_cooldown_days=settings.bank_change_cooldown_days,
@@ -178,6 +221,7 @@ async def main() -> None:
             queue=queue,
             runner=runner,
             stop_event=stop_event,
+            notifier=notifier,
             poll_interval_seconds=settings.worker_poll_interval_seconds,
             batch_size=settings.worker_batch_size,
         )

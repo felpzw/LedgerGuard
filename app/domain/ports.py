@@ -189,6 +189,16 @@ class HitlNotifierPort(Protocol):
     async def send_review_alert(self, alert: HitlAlertPayload) -> str: ...
 
 
+class HitlFeedbackPort(Protocol):
+    async def send_callback_feedback(
+        self,
+        *,
+        channel: Literal["TELEGRAM", "SLACK"],
+        callback_id: str,
+        text: str,
+    ) -> None: ...
+
+
 class TaskQueuePort(Protocol):
     async def enqueue(
         self,
@@ -221,6 +231,7 @@ __all__ = [
     "ErpPaymentPort",
     "ErpPaymentReceipt",
     "HitlAlertPayload",
+    "HitlFeedbackPort",
     "HitlNotifierPort",
     "HitlTokenRecord",
     "PaymentRepositoryPort",
