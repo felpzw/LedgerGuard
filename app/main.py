@@ -6,12 +6,14 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from psycopg_pool import AsyncConnectionPool
 
+from app.adapters.postgres_queue import PostgresTaskQueue
 from app.adapters.postgres_repo import PostgresPaymentRepository
+from app.api.routes_bot import router as bot_router
 from app.api.routes_health import HealthCheckPort
 from app.api.routes_health import router as health_router
 from app.api.routes_webhooks import router as webhooks_router
 from app.config import Settings, get_settings
-from app.domain.ports import PaymentRepositoryPort
+from app.domain.ports import PaymentRepositoryPort, TaskQueuePort
 
 
 class PostgresReadinessChecker(HealthCheckPort):
@@ -46,6 +48,7 @@ def create_app(
     db_pool: AsyncConnectionPool | None = None,
     readiness_checker: HealthCheckPort | None = None,
     payment_repo: PaymentRepositoryPort | None = None,
+    task_queue: TaskQueuePort | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
     app = FastAPI(
@@ -70,8 +73,16 @@ def create_app(
     else:
         app.state.payment_repo = None
 
+    if task_queue is not None:
+        app.state.task_queue = task_queue
+    elif db_pool is not None:
+        app.state.task_queue = PostgresTaskQueue(db_pool)
+    else:
+        app.state.task_queue = None
+
     app.include_router(health_router)
     app.include_router(webhooks_router)
+    app.include_router(bot_router)
     return app
 
 
