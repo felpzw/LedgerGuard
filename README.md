@@ -43,39 +43,64 @@ flowchart LR
 
 ---
 
+## Pré-requisitos e Preflight
+
+- **Python 3.12+**
+- **Docker** e **Docker Compose** (plugin `docker compose`)
+- **OpenSSL** e **curl** (para testar webhooks assinados)
+
+Antes de subir o ambiente, você pode validar a máquina com o script de pré-verificação:
+
+```bash
+bash scripts/preflight.sh
+```
+
+---
+
 ## Quickstart Local
 
 ### 1. Configurar variáveis de ambiente
 ```bash
 cp .env.example .env
 ```
-Edite `.env` com seus segredos (principalmente `WEBHOOK_HMAC_SECRET`, `ADMIN_API_KEY` e, opcionalmente, `LLM_API_KEY` e credenciais do Telegram/Slack).
+Edite `.env` com seus segredos (principalmente `WEBHOOK_HMAC_SECRET`, `ADMIN_API_KEY` e, opcionalmente, `LLM_API_KEY`, `ERP_BASE_URL`/`ERP_API_KEY` e credenciais do Telegram/Slack).
 
-### 2. Subir PostgreSQL + `pgvector`
+### Opção A — Stack completa containerizada (1 comando)
+Ideal para testar API, Worker e PostgreSQL + `pgvector` sem instalar Python no host:
+
+```bash
+docker compose up -d --build
+docker compose exec ledgerguard-api alembic upgrade head
+docker compose exec ledgerguard-api python -m app.cli seed-demo
+```
+
+### Opção B — Desenvolvimento local (PostgreSQL no Docker + API/Worker no host)
+
+#### 2. Subir PostgreSQL + `pgvector`
 ```bash
 docker compose up -d postgres
 ```
 
-### 3. Instalar dependências (Python 3.12)
+#### 3. Instalar dependências (Python 3.12)
 ```bash
 python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
-### 4. Executar migrações (Alembic)
+#### 4. Executar migrações (Alembic)
 ```bash
 alembic upgrade head
 ```
 
-### 5. Popular fornecedor e política de exemplo (CLI)
+#### 5. Popular fornecedor e política de exemplo (CLI)
 ```bash
 python -m app.cli seed-demo
 # Ou a partir de arquivos JSON:
 python -m app.cli seed-file --vendors vendors.json --policies policies.json
 ```
 
-### 6. Subir API e Worker
+#### 6. Subir API e Worker
 ```bash
 # Terminal 1 — API FastAPI
 uvicorn app.main:app --reload --port 8000
@@ -83,6 +108,19 @@ uvicorn app.main:app --reload --port 8000
 # Terminal 2 — Worker LangGraph assíncrono
 python -m app.workers.main
 ```
+
+---
+
+## Modo Local / Fallbacks sem Chaves Externas
+
+O LedgerGuard sobe e executa o fluxo ponta a ponta mesmo sem chaves externas configuradas, preservando o comportamento *fail-closed*:
+
+| Variável não configurada | Componente ativo | Comportamento |
+|---|---|---|
+| `LLM_API_KEY` | `FakeStructuredLLM` (*fail-closed*) | Lança erro controlado → **sempre** roteia para `NEEDS_REVIEW`. **`AUTO_APPROVED` exige `LLM_API_KEY`.** |
+| `LLM_API_KEY` (embeddings) | `DeterministicHashEmbeddingProvider` | Gera vetores determinísticos de 1536 dimensões localmente para busca no `pgvector` (sem custo de API). |
+| `ERP_BASE_URL` / `ERP_API_KEY` | `InMemoryIdempotentErpAdapter` | Simula liquidação idempotente em memória por `execution_idempotency_key` (não movimenta dinheiro real). |
+| `TELEGRAM_BOT_TOKEN` / `SLACK_BOT_TOKEN` | `_LogOnlyHitlNotifier` | Registra o alerta HITL nos logs estruturados (sem PII em claro) em vez de enviar mensagem externa. |
 
 ---
 
@@ -95,12 +133,14 @@ TELEGRAM_BOT_TOKEN=<seu-bot-token>
 TELEGRAM_CHAT_ID=<id-do-grupo-ou-usuario>
 TELEGRAM_WEBHOOK_SECRET=<segredo-aleatorio>
 ```
-Registre o webhook apontando para sua URL pública (ex.: ngrok ou Cloud Run):
+Registre o webhook apontando para sua URL **HTTPS** pública (ex.: ngrok ou Cloud Run), filtrando apenas `callback_query`:
 ```bash
 curl -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook" \
   -H "Content-Type: application/json" \
-  -d "{\"url\": \"https://<sua-url>/v1/webhooks/telegram\", \"secret_token\": \"${TELEGRAM_WEBHOOK_SECRET}\"}"
+  -d "{\"url\": \"https://<sua-url>/v1/webhooks/telegram\", \"secret_token\": \"${TELEGRAM_WEBHOOK_SECRET}\", \"allowed_updates\": [\"callback_query\"], \"drop_pending_updates\": true}"
 ```
+> **Importante:** `"allowed_updates": ["callback_query"]` evita que comandos como `/start` ou mensagens de texto enviadas ao bot disparem loops de `400 Bad Request` no webhook. O campo `"drop_pending_updates": true` descarta eventuais updates antigos acumulados.
+
 Ao clicar em **Aprovar** ou **Rejeitar**, o worker adquire o lock por `thread_id`, consome o token de uso único, retoma o grafo via `Command(resume=...)` e responde via `answerCallbackQuery` confirmando a decisão (ou informando que já foi registrada em cliques duplicados).
 
 ### Slack
@@ -110,11 +150,15 @@ Defina `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID` e `SLACK_SIGNING_SECRET` no `.env` 
 
 ## Exemplo de Ingestão Assinada (HMAC-SHA256)
 
+O exemplo abaixo usa o mesmo segredo padrão de [`.env.example`](.env.example) (`change-me-hmac-secret`), extrai o digest de forma portátil entre macOS (LibreSSL) e Linux (OpenSSL 3) e gera datas válidas dinamicamente (evitando disparo do guardrail `GR-006` de vencimento no passado ou acima de 90 dias):
+
 ```bash
-SECRET="dev-insecure-hmac-secret-change-me"
+SECRET="${WEBHOOK_HMAC_SECRET:-change-me-hmac-secret}"
 TS=$(date +%s)
-BODY='{"external_event_id":"evt-001","vendor_id":"vendor-demo","vendor_name":"Acme Cloud Services","vendor_tax_id":"12.345.678/0001-90","invoice_number":"INV-2026-001","cost_center":"CC-ENG","category":"SAAS","amount":"1500.00","currency":"BRL","issue_date":"2026-12-20","due_date":"2026-12-30","destination":{"method":"PIX","pix_key":"billing@acmecloud.com"},"description":"recurring cloud software"}'
-SIG="sha256=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $2}')"
+ISSUE_DATE=$(python3 -c "from datetime import date; print(date.today().isoformat())")
+DUE_DATE=$(python3 -c "from datetime import date, timedelta; print((date.today() + timedelta(days=10)).isoformat())")
+BODY="{\"external_event_id\":\"evt-001\",\"vendor_id\":\"vendor-demo\",\"vendor_name\":\"Acme Cloud Services\",\"vendor_tax_id\":\"12.345.678/0001-90\",\"invoice_number\":\"INV-001\",\"cost_center\":\"CC-ENG\",\"category\":\"SAAS\",\"amount\":\"1500.00\",\"currency\":\"BRL\",\"issue_date\":\"${ISSUE_DATE}\",\"due_date\":\"${DUE_DATE}\",\"destination\":{\"method\":\"PIX\",\"pix_key\":\"billing@acmecloud.com\"},\"description\":\"recurring cloud software\"}"
+SIG="sha256=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $NF}')"
 
 curl -i -X POST http://localhost:8000/v1/webhooks/charges \
   -H "Content-Type: application/json" \
@@ -123,6 +167,8 @@ curl -i -X POST http://localhost:8000/v1/webhooks/charges \
   -H "Idempotency-Key: idem-001" \
   -d "$BODY"
 ```
+
+> **Nota sobre vigência de políticas:** a cláusula de exemplo criada por `python -m app.cli seed-demo` tem vigência fixa (`effective_from` / `effective_to` em `2026`). Se `ISSUE_DATE` estiver fora desse intervalo, o RAG retorna 0 políticas vigentes e o fluxo cairá corretamente em `NEEDS_REVIEW` (*fail-closed*). Cadastre uma política vigente para a data desejada via `POST /v1/admin/policies` ou `python -m app.cli seed-file`.
 
 ---
 
@@ -140,11 +186,23 @@ curl -i -X POST http://localhost:8000/v1/webhooks/charges \
 
 ---
 
-## Observabilidade e Embeddings
+## Observabilidade e Provedores (LLM / Embeddings)
 
 - **Logs Estruturados (JSON):** sanitização automática de PII e propagação de `correlation_id` (`X-Correlation-ID`), `thread_id` e `payment_run_id`.
-- **Embeddings:** usa `OpenAIEmbeddingProvider` (`EMBEDDING_MODEL`, padrão `text-embedding-3-small`) quando `LLM_API_KEY` está definido; sem chave, faz fallback para `DeterministicHashEmbeddingProvider` em desenvolvimento/testes.
+- **LLM:** implementação padrão via `ChatOpenAI` (`with_structured_output(..., method="json_schema", strict=True)`, `temperature=0`, timeout rígido), totalmente desacoplada pelo protocolo `RiskEvaluatorPort` em `app/domain/ports.py` — permitindo plugar qualquer outro provedor sem alterar o domínio nem o grafo.
+- **Embeddings:** usa `OpenAIEmbeddingProvider` (`EMBEDDING_MODEL`, padrão `text-embedding-3-small`) quando `LLM_API_KEY` está definido, aceitando endpoints compatíveis com OpenAI via `EMBEDDING_BASE_URL` (ex.: Azure OpenAI, vLLM, LiteLLM, gateways internos). Sem chave, faz fallback para `DeterministicHashEmbeddingProvider`.
 - **Checkpoints Seguros:** `AsyncPostgresSaver` configurado com allowlist explícita de `msgpack` (`app/graph/serde.py`).
+
+---
+
+## Troubleshooting
+
+- **`401 Unauthorized` / `Invalid HMAC signature` ou timestamp expirado em `POST /v1/webhooks/charges`:**
+  Verifique se `SECRET` usado para assinar coincide exatamente com `WEBHOOK_HMAC_SECRET` no `.env`, se o corpo enviado em `-d` é byte-a-byte idêntico ao usado no cálculo do HMAC (sem espaços/quebras extras), se o relógio do host está sincronizado (janela anti-replay máxima de `300s`) e se está usando `awk '{print $NF}'` na saída do `openssl`.
+- **Telegram recusa `setWebhook` ou entra em loop de `400 Bad Request`:**
+  O Telegram exige URL **HTTPS** pública válida (localmente use um túnel como `ngrok` ou `cloudflared`). Sempre inclua `"allowed_updates": ["callback_query"]` (e `"drop_pending_updates": true` para limpar fila antiga) no `setWebhook` e confira se `TELEGRAM_WEBHOOK_SECRET` bate com o header `X-Telegram-Bot-Api-Secret-Token`.
+- **`409 Conflict` ao reenviar `POST /v1/webhooks/charges`:**
+  A mesma `Idempotency-Key` foi reutilizada com um payload diferente (hash `payload_sha256` divergente). Reenvios idempotentes só retornam `202 Accepted` quando o payload é idêntico; para enviar uma nova cobrança (ou testar alterações de valor/data), gere uma nova `Idempotency-Key`.
 
 ---
 
