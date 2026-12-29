@@ -208,6 +208,7 @@ curl -i -X POST http://localhost:8000/v1/webhooks/charges \
 
 ## Documentação de Referência
 
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — GitFlow enxuto, Conventional Commits, invariantes e checklist de PR.
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — Topologia, concorrência, persistência e segurança.
 - [`DOMAIN.md`](DOMAIN.md) — Enums, modelos Pydantic v2, guardrails `GR-001`..`GR-006` e mascaramento de PII.
 - [`AGENTS.md`](AGENTS.md) — Máquina de estados LangGraph, protocolo de citações e diretrizes de implementação.
